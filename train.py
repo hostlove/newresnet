@@ -11,7 +11,7 @@ from pathlib import Path
 import torch
 from filelock import FileLock, Timeout
 
-from model import DualResNetClassifier
+from model import HEAD_KINDS, DualResNetClassifier
 from paired_data import GRADE_NAMES, load_partitions
 from workflow import (
     CHECKPOINT_FORMAT, add_runtime_args, make_grad_scaler, make_loader, read_checkpoint,
@@ -22,7 +22,7 @@ from workflow import (
 DEFAULTS = {
     "batch_size": 8, "image_size": 224, "roi_margin": 0.15, "lr": 3e-4,
     "backbone_lr": 1e-5, "weight_decay": 1e-4, "seed": 42, "weight_by_grade": True,
-    "fine_tune": None, "label_smoothing": 0.0,
+    "fine_tune": None, "label_smoothing": 0.0, "head_kind": "softmax",
 }
 
 
@@ -48,6 +48,8 @@ def build_parser():
     parser.add_argument("--local-weights", type=Path, help="本地 TorchVision ResNet18 ImageNet 原始权重")
     parser.add_argument("--fine-tune", choices=("last-block", "full"),
                         help="两路均有预训练权重时默认微调最后残差块、掩膜输入卷积和分类头")
+    parser.add_argument("--head", dest="head_kind", choices=HEAD_KINDS,
+                        help="分类头，softmax 为四级分数，ordinal 为单一严重度分数和三个有序阈值")
     parser.add_argument("--label-smoothing", type=float, help="用于旧交叉熵断点续训，RPS 使用真实等级")
     parser.add_argument("--resume", action="store_true", help="从输出目录的 last.pt 恢复")
     add_runtime_args(parser, batch_size=None)
@@ -142,6 +144,7 @@ def _train(args, partitions, device):
     model = DualResNetClassifier(
         num_classes=len(GRADE_NAMES), pretrained=auto_pretrained,
         global_weights=args.global_weights, local_weights=args.local_weights,
+        head_kind=settings["head_kind"],
     ).to(device)
     last_block_only = settings["fine_tune"] == "last-block"
     model.configure_fine_tuning(last_block_only=last_block_only)
@@ -163,7 +166,7 @@ def _train(args, partitions, device):
     print(f"device={device}  amp={scaler.is_enabled()}  grades={list(GRADE_NAMES)}  output={output}", flush=True)
     trainable_params = sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad)
     print(f"fine_tune={settings['fine_tune']}  loss_kind={loss_kind}  label_smoothing={settings['label_smoothing']}  "
-          f"trainable_params={trainable_params}", flush=True)
+          f"trainable_params={trainable_params}  head={model.head_kind}", flush=True)
     train_counts = None
     for name, samples in partitions.items():
         counts = torch.bincount(torch.tensor([sample.grade for sample in samples]), minlength=len(GRADE_NAMES))
@@ -198,6 +201,9 @@ def _train(args, partitions, device):
         if val_loader is not None:
             row["val"] = run_epoch(model, val_loader, device, loss_kind=loss_kind)
             scheduler.step(row["val"]["loss"])
+        if model.head_kind == "ordinal":
+            with torch.no_grad():
+                row["ordinal_thresholds"] = model.classifier[-1].thresholds().cpu().tolist()
         history.append(row)
         state = {
             "format": CHECKPOINT_FORMAT, "grades": list(GRADE_NAMES), "settings": settings,
@@ -215,6 +221,9 @@ def _train(args, partitions, device):
                           f"{name}_mae={metrics['mae']:.4f} {name}_qwk={qwk} "
                           f"{name}_macro_f1={metrics['macro_f1']:.4f}")
         print(f"epoch={epoch}/{args.epochs}  {'  '.join(scores)}", flush=True)
+        if "ordinal_thresholds" in row:
+            thresholds = ", ".join(f"{value:.4f}" for value in row["ordinal_thresholds"])
+            print(f"  ordinal_thresholds=[{thresholds}]", flush=True)
         for name in partitions:
             print(f"  {name}_confusion_matrix={row[name]['confusion_matrix']}", flush=True)
 

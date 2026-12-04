@@ -54,9 +54,25 @@ def _model_inputs(batch, device):
             batch["local_image"].to(device, non_blocking=True))
 
 
-def ranked_probability_score(logits, labels):
+def _class_probabilities(logits, head_kind):
+    if head_kind == "ordinal":
+        cumulative = logits.float().sigmoid()
+        return torch.cat(
+            (1.0 - cumulative[:, :1], cumulative[:, :-1] - cumulative[:, 1:], cumulative[:, -1:]),
+            dim=1,
+        )
+    return logits.softmax(dim=1)
+
+
+def _predicted_grades(scores, head_kind):
+    if head_kind == "ordinal":
+        return (scores >= 0).sum(dim=1)
+    return scores.argmax(dim=1)
+
+
+def ranked_probability_score(logits, labels, *, head_kind="softmax"):
     """Return per-image RPS, averaged over the ordered class boundaries."""
-    probabilities = logits.float().softmax(dim=1)
+    probabilities = _class_probabilities(logits.float(), head_kind)
     targets = F.one_hot(labels, num_classes=probabilities.shape[1])
     predicted_cdf = probabilities.cumsum(dim=1)[:, :-1]
     target_cdf = targets.cumsum(dim=1)[:, :-1]
@@ -89,6 +105,9 @@ def run_epoch(model, loader, device, *, optimizer=None, scaler=None, grade_weigh
               loss_kind="rps", label_smoothing=0.0, freeze_backbone_stats=False):
     if loss_kind not in ("rps", "ce"):
         raise ValueError(f"unsupported loss kind: {loss_kind}")
+    head_kind = getattr(model, "head_kind", "softmax")
+    if head_kind == "ordinal" and loss_kind != "rps":
+        raise ValueError("ordinal head requires RPS loss")
     training = optimizer is not None
     mixed_precision = training and scaler.is_enabled()
     model.train(training)
@@ -107,7 +126,9 @@ def run_epoch(model, loader, device, *, optimizer=None, scaler=None, grade_weigh
                 optimizer.zero_grad(set_to_none=True)
             with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=mixed_precision):
                 logits = model(*_model_inputs(batch, device))
-            rps = ranked_probability_score(logits if loss_kind == "rps" else logits.detach(), labels)
+            rps = ranked_probability_score(
+                logits if loss_kind == "rps" else logits.detach(), labels, head_kind=head_kind,
+            )
             if loss_kind == "rps":
                 losses = rps
             else:
@@ -123,7 +144,7 @@ def run_epoch(model, loader, device, *, optimizer=None, scaler=None, grade_weigh
                 scaler.scale(loss).backward()
                 scaler.step(optimizer)
                 scaler.update()
-            predictions = logits.argmax(dim=1)
+            predictions = _predicted_grades(logits, head_kind)
             confusion += torch.bincount(n_classes * labels + predictions, minlength=n_classes * n_classes)
             loss_sum += losses.detach().double().sum()
             rps_sum += rps.detach().double().sum()
@@ -168,20 +189,27 @@ def read_checkpoint(path):
     return state
 
 
+def model_from_checkpoint(state, device):
+    head_kind = state["settings"].get("head_kind", "softmax")
+    model = DualResNetClassifier(num_classes=len(GRADE_NAMES), head_kind=head_kind)
+    model.load_state_dict(state["model"], strict=True)
+    return model.to(device).eval()
+
+
 def inference_model(checkpoint, device):
     state = read_checkpoint(checkpoint)
-    model = DualResNetClassifier(num_classes=len(GRADE_NAMES))
-    model.load_state_dict(state["model"], strict=True)
-    return model.to(device).eval(), state["settings"]
+    return model_from_checkpoint(state, device), state["settings"]
 
 
 def prediction_rows(model, loader, device):
+    head_kind = getattr(model, "head_kind", "softmax")
     with torch.inference_mode():
         for batch in loader:
             logits = model(*_model_inputs(batch, device))
-            probabilities = logits.softmax(dim=1).cpu()
+            probabilities = _class_probabilities(logits, head_kind).cpu()
             if not torch.isfinite(probabilities).all():
                 raise FloatingPointError("non-finite class probability")
-            for path, grade, scores in zip(batch["image_path"], probabilities.argmax(dim=1).tolist(),
-                                           probabilities.tolist()):
+            decision_scores = logits if head_kind == "ordinal" else probabilities
+            predictions = _predicted_grades(decision_scores, head_kind).tolist()
+            for path, grade, scores in zip(batch["image_path"], predictions, probabilities.tolist()):
                 yield path, grade, GRADE_NAMES[grade], *scores

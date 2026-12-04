@@ -37,6 +37,8 @@ python train.py --data-root ../datasets --split-csv ./outputemp/csvv/splits_boun
 
 新训练使用 RPS 序数损失。每张片在三个等级边界上计算预测累计概率与真实累计标签的平方差，并按训练分区的等级频次加权。验证使用不加权的 RPS 调节学习率。`runs/cervical_rps/last.pt` 可续训，`best.pt` 取验证集 MAE 最低的轮次，MAE 相同时取 QWK 较高的一轮。`history.json` 保存 RPS、MAE、QWK、Macro-F1、各级召回率、混淆矩阵和跨两级及以上的错判比例 `error_rate_ge_2`。
 
+使用 `--head ordinal` 开启单分数序数实验。分类头为每张片计算一个严重度分数，学习三个共享且递增的阈值，按跨过的阈值数判级。模型用累计概率计算 RPS，输出仍包含四级概率。每轮阈值写入训练日志和 `history.json`，权重文件记录分类头类型。新训练从新的输出目录启动，默认的 `--head softmax` 可作对照。
+
 两路都从预训练权重初始化的新实验默认使用 `--fine-tune last-block`。训练更新两路最后一个残差块、局部四通道输入卷积和分类头，骨干 BatchNorm 使用固定的运行统计。新实验用真实等级构造 RPS 目标。旧断点续训沿用保存的交叉熵配置和选模规则。评估旧断点也会输出不加权的 `rps`，可与新实验在同一分区对照。
 
 ```bash

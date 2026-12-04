@@ -4,9 +4,11 @@ import argparse
 import csv
 from pathlib import Path
 
-from model import DualResNetClassifier
 from paired_data import GRADE_NAMES, load_partitions
-from workflow import PREDICTION_COLUMNS, add_runtime_args, make_loader, prediction_rows, read_checkpoint, select_device
+from workflow import (
+    PREDICTION_COLUMNS, add_runtime_args, make_loader, model_from_checkpoint, prediction_rows,
+    read_checkpoint, select_device,
+)
 
 
 AUDIT_COLUMNS = (
@@ -39,11 +41,9 @@ def main():
         epoch = checkpoint.get("epoch")
         if not isinstance(epoch, int) or epoch < 1:
             raise ValueError(f"checkpoint has no valid training epoch: {args.checkpoint}")
-        model = DualResNetClassifier(num_classes=len(GRADE_NAMES))
-        model.load_state_dict(checkpoint["model"], strict=True)
+        model = model_from_checkpoint(checkpoint, device)
         loader = make_loader(samples, checkpoint["settings"], args.batch_size, args.workers, device)
         del checkpoint
-        model.to(device).eval()
 
         rows = []
         for image_path, predicted_grade, predicted_label, *probabilities in prediction_rows(model, loader, device):

@@ -1,6 +1,12 @@
-import torch.nn as nn
+import math
+
 import torch
+from torch import nn
+from torch.nn import functional as F
 from torchvision.models import ResNet18_Weights, ResNet34_Weights
+
+
+HEAD_KINDS = ("softmax", "ordinal")
 
 
 class BasicBlock(nn.Module):
@@ -214,11 +220,39 @@ def _initialize_backbone(backbone, weights, pretrained, weights_path):
     return features
 
 
+class OrdinalHead(nn.Module):
+    """Subtract shared ordered thresholds from one learned severity score."""
+
+    MIN_GAP = 1e-4
+
+    def __init__(self, in_features, num_classes):
+        super().__init__()
+        if num_classes < 2:
+            raise ValueError("ordinal classification requires at least two grades")
+        self.score = nn.Linear(in_features, 1, bias=False)
+        self.first_threshold = nn.Parameter(torch.tensor(-(num_classes - 2) / 2))
+        initial_gap = math.log(math.expm1(1.0 - self.MIN_GAP))
+        self.raw_threshold_gaps = nn.Parameter(torch.full((num_classes - 2,), initial_gap))
+
+    def thresholds(self):
+        first = self.first_threshold.float().reshape(1)
+        gaps = F.softplus(self.raw_threshold_gaps.float()) + self.MIN_GAP
+        return torch.cat((first, first + gaps.cumsum(dim=0)))
+
+    def forward(self, features):
+        severity = self.score(features).float()
+        return severity - self.thresholds()
+
+
 class DualResNetClassifier(nn.Module):
     """Fuse full-image RGB features with aligned local RGB and mask features."""
 
-    def __init__(self, num_classes=4, *, pretrained=False, global_weights=None, local_weights=None):
+    def __init__(self, num_classes=4, *, pretrained=False, global_weights=None, local_weights=None,
+                 head_kind="softmax"):
         super().__init__()
+        if head_kind not in HEAD_KINDS:
+            raise ValueError(f"unsupported classification head: {head_kind}")
+        self.head_kind = head_kind
         self.global_backbone = resnet34()
         self.local_backbone = resnet18()
         global_dim = _initialize_backbone(self.global_backbone, ResNet34_Weights.DEFAULT, pretrained, global_weights)
@@ -236,7 +270,8 @@ class DualResNetClassifier(nn.Module):
         feature_dim = global_dim + local_dim
         self.classifier = nn.Sequential(
             nn.LayerNorm(feature_dim), nn.Linear(feature_dim, 256), nn.GELU(),
-            nn.Dropout(0.30), nn.Linear(256, num_classes),
+            nn.Dropout(0.30),
+            OrdinalHead(256, num_classes) if head_kind == "ordinal" else nn.Linear(256, num_classes),
         )
 
     def configure_fine_tuning(self, *, last_block_only):
