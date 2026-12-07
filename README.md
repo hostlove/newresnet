@@ -26,10 +26,17 @@ datasets/
 使用 Python 3.10+ 和相互兼容的 PyTorch、TorchVision。GPU 服务器使用支持 CUDA 的 PyTorch。以下命令在 `new_resnet` 目录执行。
 
 ```bash
+
+git pull --ff-only --no-tags origin develop
+
+git push origin develop
+
 python -m pip install -r requirements.txt
 python train.py --data-root ../datasets --split-csv ../datasets/splits.csv --device cuda --epochs 30 --output-dir runs/cervical_rps
 # 新划分的数据集
-python train.py --data-root ../datasets --split-csv ./outputemp/csvv/splits_boundary.csv --device cuda --epochs 20 --output-dir runs/cervical_rps1127
+python train.py --data-root ../datasets --split-csv ./outputemp/csvv/splits_expanded_repartitioned_trial_val500_73.csv --device cuda --epochs 20 --output-dir runs/cervical_rps124
+
+python train.py --data-root ../datasets --split-csv ./outputemp/csvv/splits_expanded_repartitioned_trial_val500_73.csv --device cuda --epochs 20 --head ordinal --output-dir runs/cervical_rps127
 
 ```
 
@@ -55,7 +62,8 @@ python train.py --data-root ../datatests --train-only --no-pretrained --device c
 
 ```bash
 
-python export_validation.py --data-root ../datasets --split-csv ../datasets/splits.csv --checkpoint runs/cervical_rps/best.pt --output outputemp/csvv/val_review.csv --device cuda
+python export_validation.py --data-root ../datasets --split-csv ./outputemp/csvv/splits_expanded_repartitioned_trial_val500_73.csv --checkpoint runs/cervical_rps1127500/best.pt --output outputemp/csvv/val_review_ordi.csv --device cuda
+
 python evaluate.py --data-root ../datasets --split-csv ../datasets/splits.csv --split test --checkpoint runs/cervical_rps/best.pt --output outputemp/csvv/test.json
 python predict.py --image ../unlabeled/case01.JPG --checkpoint runs/cervical_rps/best.pt
 python batch_predict.py --input ../unlabeled --checkpoint runs/cervical_rps/best.pt --output runs/cervical_rps/predictions.csv
