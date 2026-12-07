@@ -32,13 +32,12 @@ def main():
 
     try:
         device = select_device(args.device)
-        samples = load_partitions(
-            args.data_root, ("train",), split_csv=args.split_csv, labeled_eval=True,
-        )["train"]
-        # device = select_device(args.device)
         # samples = load_partitions(
-        #     args.data_root, ("val",), split_csv=args.split_csv, labeled_eval=True,
-        # )["val"]
+        #     args.data_root, ("train",), split_csv=args.split_csv, labeled_eval=True,
+        # )["train"]
+        samples = load_partitions(
+            args.data_root, ("val",), split_csv=args.split_csv, labeled_eval=True,
+        )["val"]
         # samples = load_partitions(
         #     args.data_root, ("test",), split_csv=args.split_csv, labeled_eval=True,
         # )["test"]
