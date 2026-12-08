@@ -19,16 +19,16 @@ from workflow import (
 )
 
 
-# DEFAULTS = {
-#     "batch_size": 8, "image_size": 224, "roi_margin": 0.15, "lr": 3e-4,
-#     "backbone_lr": 1e-5, "weight_decay": 1e-4, "seed": 42, "weight_by_grade": True,
-#     "fine_tune": None, "label_smoothing": 0.0, "head_kind": "softmax",
-# }
 DEFAULTS = {
-    "batch_size": 8, "image_size": 224, "roi_margin": 0.15, "lr": 1e-4,
-    "backbone_lr": 5e-6, "weight_decay": 1e-4, "seed": 42, "weight_by_grade": True,
+    "batch_size": 8, "image_size": 224, "roi_margin": 0.15, "lr": 3e-4,
+    "backbone_lr": 1e-5, "weight_decay": 1e-4, "seed": 42, "weight_by_grade": True,
     "fine_tune": None, "label_smoothing": 0.0, "head_kind": "softmax",
 }
+# DEFAULTS = {
+#     "batch_size": 8, "image_size": 224, "roi_margin": 0.15, "lr": 1e-4,
+#     "backbone_lr": 5e-6, "weight_decay": 1e-4, "seed": 42, "weight_by_grade": True,
+#     "fine_tune": None, "label_smoothing": 0.0, "head_kind": "softmax",
+# }
 
 
 def build_parser():

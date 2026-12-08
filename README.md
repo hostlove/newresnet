@@ -62,7 +62,7 @@ python train.py --data-root ../datatests --train-only --no-pretrained --device c
 
 ```bash
 
-python export_validation.py --data-root ../datasets --split-csv ./outputemp/csvv/splits_trial_val_grade2_outcome_selected75_seed42.csv --checkpoint runs/cervical_rps1127500/best.pt --output outputemp/csvv/val_review_ordinewdata.csv --device cuda
+python export_validation.py --data-root ../datasets --split-csv ./outputemp/csvv/splits_trial_val_grade2_outcome_selected75_seed42.csv --checkpoint runs/cervical_rps127lrlr/best.pt --output outputemp/csvv/val_review_lrlr.csv --device cuda
 
 python evaluate.py --data-root ../datasets --split-csv ../datasets/splits.csv --split test --checkpoint runs/cervical_rps/best.pt --output outputemp/csvv/test.json
 python predict.py --image ../unlabeled/case01.JPG --checkpoint runs/cervical_rps/best.pt
