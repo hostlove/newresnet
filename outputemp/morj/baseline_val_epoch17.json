@@ -1,0 +1,127 @@
+{
+  "split": "val",
+  "epoch": 17,
+  "epochs_in_history": 50,
+  "selection": {
+    "rule": "minimum validation MAE, then maximum validation QWK",
+    "loss_kind": "rps",
+    "accuracy_best": {
+      "epoch": 30,
+      "value": 0.785140562248996
+    }
+  },
+  "source": {
+    "history_file": "history.json",
+    "history_sha256": "174fe5361ca27421bfb3c19d079ab59e53b78fcc84b43ac61e5f21a2f555be2c",
+    "split_manifest": null,
+    "counts_by_split": {
+      "train": {
+        "samples": 3645,
+        "counts_by_grade": [
+          993,
+          2105,
+          308,
+          239
+        ]
+      },
+      "val": {
+        "samples": 498,
+        "counts_by_grade": [
+          150,
+          192,
+          107,
+          49
+        ]
+      }
+    }
+  },
+  "metrics": {
+    "samples": 498,
+    "correct": 390,
+    "accuracy": 0.7831325301204819,
+    "macro_precision": 0.8045138150488561,
+    "macro_recall": 0.7950630702047173,
+    "macro_f1": 0.7993972173659674,
+    "mae": 0.23694779116465864,
+    "qwk": 0.8430189358971472,
+    "rps": 0.06428353953360987,
+    "loss": 0.06428353953360987,
+    "error_rate_ge_2": 0.018072289156626505,
+    "absolute_grade_error_counts_0_to_3": [
+      390,
+      99,
+      8,
+      1
+    ]
+  },
+  "per_grade": [
+    {
+      "grade": 0,
+      "label": "正常",
+      "support": 150,
+      "predicted_count": 158,
+      "correct": 126,
+      "precision": 0.7974683544303798,
+      "recall": 0.84,
+      "f1": 0.8181818181818182
+    },
+    {
+      "grade": 1,
+      "label": "轻微",
+      "support": 192,
+      "predicted_count": 192,
+      "correct": 143,
+      "precision": 0.7447916666666666,
+      "recall": 0.7447916666666666,
+      "f1": 0.7447916666666666
+    },
+    {
+      "grade": 2,
+      "label": "中度",
+      "support": 107,
+      "predicted_count": 101,
+      "correct": 79,
+      "precision": 0.7821782178217822,
+      "recall": 0.7383177570093458,
+      "f1": 0.7596153846153846
+    },
+    {
+      "grade": 3,
+      "label": "重度",
+      "support": 49,
+      "predicted_count": 47,
+      "correct": 42,
+      "precision": 0.8936170212765957,
+      "recall": 0.8571428571428571,
+      "f1": 0.875
+    }
+  ],
+  "confusion_matrix_orientation": "rows=reference_grade, columns=predicted_grade, both ordered 0-3",
+  "confusion_matrix": [
+    [
+      126,
+      21,
+      2,
+      1
+    ],
+    [
+      31,
+      143,
+      17,
+      1
+    ],
+    [
+      1,
+      24,
+      79,
+      3
+    ],
+    [
+      0,
+      4,
+      3,
+      42
+    ]
+  ],
+  "figure": "val_confusion_matrix_epoch17.png"
+}
