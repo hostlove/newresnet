@@ -21,9 +21,9 @@ def main():
     if args.output.suffix.lower() != ".csv":
         parser.error("--output must use a .csv file")
     try:
-        samples = prediction_samples(args.input)
         device = select_device(args.device)
         model, settings = inference_model(args.checkpoint, device)
+        samples = prediction_samples(args.input, input_mode=settings.get("input_mode", "dual"))
         loader = make_loader(samples, settings, args.batch_size, args.workers, device)
         with atomic_output(args.output) as stream:
             writer = csv.writer(stream)

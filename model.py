@@ -220,6 +220,20 @@ def _initialize_backbone(backbone, weights, pretrained, weights_path):
     return features
 
 
+def ordered_cumsum(values):
+    """Compute the short prefix sums used by the thresholds and class CDF."""
+    if values.shape[-1] == 0:
+        return values
+    if not (values.is_cuda and torch.are_deterministic_algorithms_enabled()):
+        return values.cumsum(dim=-1)
+    # torch.cumsum on CUDA floats can raise under use_deterministic_algorithms.
+    first, *rest = values.unbind(dim=-1)
+    sums = [first]
+    for value in rest:
+        sums.append(sums[-1] + value)
+    return torch.stack(sums, dim=-1)
+
+
 class OrdinalHead(nn.Module):
     """Subtract shared ordered thresholds from one learned severity score."""
 
@@ -237,11 +251,44 @@ class OrdinalHead(nn.Module):
     def thresholds(self):
         first = self.first_threshold.float().reshape(1)
         gaps = F.softplus(self.raw_threshold_gaps.float()) + self.MIN_GAP
-        return torch.cat((first, first + gaps.cumsum(dim=0)))
+        return torch.cat((first, first + ordered_cumsum(gaps)))
 
     def forward(self, features):
         severity = self.score(features).float()
         return severity - self.thresholds()
+
+
+def _classification_head(feature_dim, num_classes, head_kind):
+    return nn.Sequential(
+        nn.LayerNorm(feature_dim), nn.Linear(feature_dim, 256), nn.GELU(),
+        nn.Dropout(0.30),
+        OrdinalHead(256, num_classes) if head_kind == "ordinal" else nn.Linear(256, num_classes),
+    )
+
+
+class SingleResNetClassifier(nn.Module):
+    """Use the same three-channel ResNet34 and grading head for all four input ablations."""
+
+    def __init__(self, num_classes=4, *, pretrained=False, weights=None, head_kind="ordinal"):
+        super().__init__()
+        if head_kind not in HEAD_KINDS:
+            raise ValueError(f"unsupported classification head: {head_kind}")
+        self.head_kind = head_kind
+        self.backbone = resnet34()
+        features = _initialize_backbone(self.backbone, ResNet34_Weights.DEFAULT, pretrained, weights)
+        self.classifier = _classification_head(features, num_classes, head_kind)
+
+    @property
+    def backbones(self):
+        return (self.backbone,)
+
+    def configure_fine_tuning(self, *, last_block_only):
+        self.backbone.requires_grad_(not last_block_only)
+        self.backbone.layer4[-1].requires_grad_(True)
+        self.classifier.requires_grad_(True)
+
+    def forward(self, image):
+        return self.classifier(self.backbone(image))
 
 
 class DualResNetClassifier(nn.Module):
@@ -267,12 +314,11 @@ class DualResNetClassifier(nn.Module):
             mask_conv.weight[:, 3:].zero_()
         self.local_backbone.conv1 = mask_conv
 
-        feature_dim = global_dim + local_dim
-        self.classifier = nn.Sequential(
-            nn.LayerNorm(feature_dim), nn.Linear(feature_dim, 256), nn.GELU(),
-            nn.Dropout(0.30),
-            OrdinalHead(256, num_classes) if head_kind == "ordinal" else nn.Linear(256, num_classes),
-        )
+        self.classifier = _classification_head(global_dim + local_dim, num_classes, head_kind)
+
+    @property
+    def backbones(self):
+        return (self.global_backbone, self.local_backbone)
 
     def configure_fine_tuning(self, *, last_block_only):
         self.requires_grad_(not last_block_only)

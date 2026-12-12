@@ -58,6 +58,64 @@ python train.py --data-root ../datasets --split-csv ../datasets/splits.csv --dev
 python train.py --data-root ../datatests --train-only --no-pretrained --device cpu --image-size 64 --batch-size 2 --epochs 1 --output-dir runs/smoke
 ```
 
+## 单路输入消融
+
+`train_ablation.py` 每次只训练一组。每组都使用同一个三通道 ResNet34，只有输入内容和取景范围发生变化。原双路模型仍从 `train.py` 训练，单独作为融合参考。
+
+| 组别 | `--experiment` | 取景范围 | 背景 | 读取分割掩膜 |
+| --- | --- | --- | --- | --- |
+| A | `original` | 整张原片 | 保留 | 否 |
+| B | `segmented` | 整张原片 | 掩膜外置黑 | 是 |
+| C | `roi-original` | 掩膜外接框每侧外扩 15% | 保留框内背景 | 是 |
+| D | `roi-segmented` | 与 C 相同 | 掩膜外置黑 | 是 |
+
+B、D 的前景取自原片，使用 `_seg.png` 的二值掩膜保留纹理。A 与 B、C 与 D 分别检验去背景的影响。A 与 C、B 与 D 分别检验裁剪的影响。
+
+### 在服务器上运行
+
+先将 `SPLIT` 指向本次对比固定使用的患者划分。下面的清单路径仅为示例。每条命令都可以单独运行，任一组均可先跑。
+
+```bash
+SPLIT=../datasets/splits.csv
+python train_ablation.py --experiment original      --data-root ../datasets --split-csv "$SPLIT" --device cuda --seed 42 --epochs 50
+python train_ablation.py --experiment segmented     --data-root ../datasets --split-csv "$SPLIT" --device cuda --seed 42 --epochs 50
+python train_ablation.py --experiment roi-original  --data-root ../datasets --split-csv "$SPLIT" --device cuda --seed 42 --epochs 50
+python train_ablation.py --experiment roi-segmented --data-root ../datasets --split-csv "$SPLIT" --device cuda --seed 42 --epochs 50
+```
+
+- 默认使用 ImageNet ResNet34 权重、224×224 输入、序数头（一个严重度分数和三个递增阈值）和按等级加权的 RPS。离线服务器可加 `--global-weights /path/resnet34.pth`，只需 ResNet34 权重。各组从相同初始化独立训练。
+- 默认只微调最后一个残差块和分类头，固定骨干 BatchNorm 统计量。AdamW 使用批量 8、骨干学习率 `1e-5`、分类头学习率 `3e-4`、权重衰减 `1e-4`。各组用相同策略按验证集 RPS 降低学习率。学习率实际下降的轮次可以不同。
+- 训练用清单中的训练分区。若有 `true_grade` 列，验证和测试会排除该列为空的样本，`0` 是有效等级。各组都按患者检查分区互斥。正式评估建议使用独立人工标注、未经模型预测结果筛选的测试集。
+
+### 续训、重新训练和逐轮复核
+
+结果放在 `runs/ablations/<实验名>/seed_<种子>/`。同组同种子的已有结果受到保护。独立重跑可加 `--output-root runs/ablations_repeat`，更换种子可加 `--seed 43`。续训要指定原实验名、种子和输出根目录，`--epochs` 是目标总轮数。无需重新提供初始化权重或清单。
+
+```bash
+# 从最近的完整轮继续训练到第 50 轮
+python train_ablation.py --experiment segmented --data-root ../datasets --device cuda --seed 42 --resume --epochs 50
+
+RUN=runs/ablations/segmented/seed_42
+# 从相同的初始模型重新训练到第 17 轮，逐轮核对权重和指标
+python "$RUN/source/train_ablation.py" --experiment segmented --data-root ../datasets --device cuda --seed 42 --replay-from "$RUN" --output-root runs/ablations_replay --epochs 17
+
+# 直接用第 17 轮权重复核验证集，无需训练
+python evaluate.py --data-root ../datasets --split-csv "$RUN/splits.csv" --split val --checkpoint "$RUN/epochs/epoch_0017.pt" --device cuda --output "$RUN/val_epoch_0017.json"
+python export_validation.py --data-root ../datasets --split-csv "$RUN/splits.csv" --split val --checkpoint "$RUN/best.pt" --device cuda --output "$RUN/val_best.csv"
+```
+
+`--replay-from` 自动使用原实验的初始模型和超参数，无需下载权重。它会将每轮模型的 SHA-256 与整条训练记录同原实验对照，遇到差异会报出轮次和字段。省略 `--epochs` 时复跑所有已完成的轮次。复跑需使用新的输出根目录，原实验保持不变。
+
+| 文件 | 用途 |
+| --- | --- |
+| `config.json`、`splits.csv`、`source/` | 记录有效参数、环境、初始化模型和训练验证输入的 SHA-256，保存清单及训练源码副本。原始图像和掩膜需自行保留。 |
+| `initial.pt` | 第一次更新前的完整模型，含骨干和分类头。相同种子和初始化下，四组的 `config.json` 中 `settings.initial_model_sha256` 应相同。 |
+| `history.json` | 逐轮记录模型 SHA-256、种子、两组学习率、阈值、训练和验证指标、混淆矩阵。中度召回率在 `val.recall_by_grade[2]`，中度误判为轻微的例数在 `val.moderate_to_mild`。 |
+| `epochs/epoch_XXXX.pt` | 对应轮次的推理权重，可直接评估或导出逐片结果。每轮约 82 MiB，50 轮约 4 GiB，另需为最佳权重和续训断点留空间。 |
+| `best.pt`、`last.pt` | 最佳轮取最低验证 MAE，平局取更高 QWK，再平局保留更早轮次。续训用 `last.pt` 恢复模型、优化器、调度器、混合精度状态和历史。 |
+
+复现时保持数据、软硬件环境和初始化权重一致。每轮按基础种子加轮次设置随机状态，每张片的增强还绑定相对路径。训练中断后从上一完整轮恢复。续训会核对清单、训练及验证文件内容、训练源码和记录的运行环境。代码更新后可从 `"$RUN/source/train_ablation.py"` 启动原版本。跨设备、跨框架版本的逐位一致性没有保证。
+
 ## 评估和预测
 
 ```bash
@@ -69,4 +127,4 @@ python predict.py --image ../unlabeled/case01.JPG --checkpoint runs/cervical_rps
 python batch_predict.py --input ../unlabeled --checkpoint runs/cervical_rps/best.pt --output runs/cervical_rps/predictions.csv
 ```
 
-预测目录仍使用原片与 `_seg.png` 配对。单张预测输出等级及四级概率。批量预测为每张原片写一行 CSV。
+评估和预测自动读取权重中的输入模式。仅 `original` 可以直接使用无掩膜原片，其余模式需要配对的 `_seg.png`。`evaluate.py` 默认评估 `test`，`export_validation.py` 默认导出 `val`，可以显式指定 `--split test`。单张预测输出等级及四级概率。批量预测为每张原片写一行 CSV。

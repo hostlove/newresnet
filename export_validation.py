@@ -1,4 +1,4 @@
-"""Export one audit row per validation image for a single checkpoint."""
+"""Export one audit row per image for a single checkpoint and split."""
 
 import argparse
 import csv
@@ -18,12 +18,13 @@ AUDIT_COLUMNS = (
 
 
 def main():
-    parser = argparse.ArgumentParser(description="用固定断点导出验证集的逐片抽查表")
+    parser = argparse.ArgumentParser(description="用固定断点导出指定分区的逐片抽查表")
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--split-csv", type=Path, required=True, help="原实验使用的患者划分清单")
+    parser.add_argument("--split", choices=("train", "val", "test"), default="val")
     parser.add_argument("--checkpoint", type=Path, required=True, help="固定的 best.pt 或其副本")
     parser.add_argument("--output", type=Path, required=True, help="新建的抽查 CSV 路径")
-    add_runtime_args(parser)
+    add_runtime_args(parser, batch_size=None)
     args = parser.parse_args()
     if args.output.suffix.lower() != ".csv":
         parser.error("--output must use a .csv file")
@@ -32,25 +33,20 @@ def main():
 
     try:
         device = select_device(args.device)
-        # samples = load_partitions(
-        #     args.data_root, ("train",), split_csv=args.split_csv, labeled_eval=True,
-        # )["train"]
-        # samples = load_partitions(
-        #     args.data_root, ("val",), split_csv=args.split_csv, labeled_eval=True,
-        # )["val"]
+        checkpoint = read_checkpoint(args.checkpoint)
+        settings = checkpoint["settings"]
         samples = load_partitions(
-            args.data_root, ("test",), split_csv=args.split_csv, labeled_eval=True,
-        )["test"]
-        # samples = load_partitions(args.data_root, ("train",), split_csv=args.split_csv)["train"]
-        # samples = load_partitions(args.data_root, ("test",), split_csv=args.split_csv, labeled_eval=True)["test"]
+            args.data_root, (args.split,), split_csv=args.split_csv, labeled_eval=True,
+            input_mode=settings.get("input_mode", "dual"),
+        )[args.split]
         samples_by_path = {sample.key: sample for sample in samples}
 
-        checkpoint = read_checkpoint(args.checkpoint)
         epoch = checkpoint.get("epoch")
         if not isinstance(epoch, int) or epoch < 1:
             raise ValueError(f"checkpoint has no valid training epoch: {args.checkpoint}")
         model = model_from_checkpoint(checkpoint, device)
-        loader = make_loader(samples, checkpoint["settings"], args.batch_size, args.workers, device)
+        batch_size = settings.get("batch_size", 8) if args.batch_size is None else args.batch_size
+        loader = make_loader(samples, settings, batch_size, args.workers, device)
         del checkpoint
 
         rows = []
@@ -72,8 +68,8 @@ def main():
             args.output.unlink(missing_ok=True)
             raise
 
-        print(f"checkpoint={args.checkpoint}  epoch={epoch}  split=val  images={len(rows)}")
-        print(f"wrote validation audit CSV to {args.output}")
+        print(f"checkpoint={args.checkpoint}  epoch={epoch}  split={args.split}  images={len(rows)}")
+        print(f"wrote audit CSV to {args.output}")
     except (ValueError, OSError, RuntimeError, FloatingPointError) as exc:
         parser.exit(2, f"error: {exc}\n")
 

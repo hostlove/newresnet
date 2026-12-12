@@ -10,11 +10,12 @@ import torch
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
-from model import DualResNetClassifier
-from paired_data import GRADE_NAMES, PairedDataset
+from model import DualResNetClassifier, SingleResNetClassifier, ordered_cumsum
+from paired_data import ABLATION_MODES, GRADE_NAMES, PairedDataset
 
 
 CHECKPOINT_FORMAT = "paired-cervical-dual-resnet-v1"
+ABLATION_FORMAT = "cervical-single-resnet34-v1"
 PREDICTION_COLUMNS = (
     "image_path", "predicted_grade", "predicted_label", "p_normal", "p_mild", "p_moderate", "p_severe",
 )
@@ -34,10 +35,21 @@ def select_device(name):
     return torch.device(name)
 
 
+def enable_determinism():
+    # Configure cuBLAS before creating CUDA tensors. Fail if an operation cannot be deterministic.
+    os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.use_deterministic_algorithms(True)
+
+
 def make_loader(samples, settings, batch_size, workers, device, *, training=False, generator=None):
     if batch_size < 1 or workers < 0:
         raise ValueError("--batch-size must be positive and --workers must be nonnegative")
-    dataset = PairedDataset(samples, settings["image_size"], settings["roi_margin"], training=training)
+    dataset = PairedDataset(samples, settings["image_size"], settings["roi_margin"], training=training,
+                            input_mode=settings.get("input_mode", "dual"))
     return DataLoader(dataset, batch_size=batch_size, num_workers=workers, shuffle=training,
                       pin_memory=device.type == "cuda", generator=generator)
 
@@ -50,6 +62,8 @@ def make_grad_scaler(device):
 
 
 def _model_inputs(batch, device):
+    if "image" in batch:
+        return (batch["image"].to(device, non_blocking=True),)
     return (batch["global_image"].to(device, non_blocking=True),
             batch["local_image"].to(device, non_blocking=True))
 
@@ -74,7 +88,7 @@ def ranked_probability_score(logits, labels, *, head_kind="softmax"):
     """Return per-image RPS, averaged over the ordered class boundaries."""
     probabilities = _class_probabilities(logits.float(), head_kind)
     targets = F.one_hot(labels, num_classes=probabilities.shape[1])
-    predicted_cdf = probabilities.cumsum(dim=1)[:, :-1]
+    predicted_cdf = ordered_cumsum(probabilities)[:, :-1]
     target_cdf = targets.cumsum(dim=1)[:, :-1]
     return (predicted_cdf - target_cdf).square().mean(dim=1)
 
@@ -93,7 +107,11 @@ def summarize(confusion, loss):
     return {
         "samples": int(total.item()), "loss": loss,
         "accuracy": (correct.sum() / total).item(), "macro_f1": f1.mean().item(),
+        "f1_by_grade": f1.tolist(),
+        "precision_by_grade": [hit / count if count else None for hit, count in zip(correct.tolist(), predicted.tolist())],
         "recall_by_grade": [hit / count if count else None for hit, count in zip(correct.tolist(), support.tolist())],
+        "moderate_to_mild": int(counts[2, 1]),
+        "mild_to_moderate": int(counts[1, 2]),
         "mae": ((counts * distance).sum() / total).item(),
         "error_rate_ge_2": (counts[distance >= 2].sum() / total).item(),
         "qwk": 1 - observed_error / expected_error if expected_error else None,
@@ -112,8 +130,8 @@ def run_epoch(model, loader, device, *, optimizer=None, scaler=None, grade_weigh
     mixed_precision = training and scaler.is_enabled()
     model.train(training)
     if training and freeze_backbone_stats:
-        model.global_backbone.eval()
-        model.local_backbone.eval()
+        for backbone in model.backbones:
+            backbone.eval()
     n_classes = len(GRADE_NAMES)
     confusion = torch.zeros(n_classes * n_classes, dtype=torch.long, device=device)
     loss_sum = torch.zeros((), dtype=torch.float64, device=device)
@@ -183,15 +201,32 @@ def save_checkpoint(path, state):
 
 def read_checkpoint(path):
     state = torch.load(path, map_location="cpu", weights_only=True)
-    if (not isinstance(state, dict) or state.get("format") != CHECKPOINT_FORMAT
-            or state.get("grades") != list(GRADE_NAMES)):
-        raise ValueError(f"expected a paired cervical checkpoint produced by train.py: {path}")
+    if (not isinstance(state, dict) or state.get("grades") != list(GRADE_NAMES)
+            or not isinstance(state.get("settings"), dict)):
+        raise ValueError(f"invalid cervical classifier checkpoint: {path}")
+    mode = state["settings"].get("input_mode", "dual")
+    expected = CHECKPOINT_FORMAT if mode == "dual" else ABLATION_FORMAT
+    if mode not in ("dual", *ABLATION_MODES) or state.get("format") != expected:
+        raise ValueError(f"unsupported checkpoint format or input mode: {path}")
     return state
 
 
+def build_model(settings, *, pretrained=False, global_weights=None, local_weights=None):
+    head_kind = settings.get("head_kind", "softmax")
+    mode = settings.get("input_mode", "dual")
+    if mode in ABLATION_MODES:
+        return SingleResNetClassifier(len(GRADE_NAMES), pretrained=pretrained, weights=global_weights,
+                                      head_kind=head_kind)
+    if mode != "dual":
+        raise ValueError(f"unknown input mode: {mode}")
+    return DualResNetClassifier(len(GRADE_NAMES), pretrained=pretrained, global_weights=global_weights,
+                                local_weights=local_weights, head_kind=head_kind)
+
+
 def model_from_checkpoint(state, device):
-    head_kind = state["settings"].get("head_kind", "softmax")
-    model = DualResNetClassifier(num_classes=len(GRADE_NAMES), head_kind=head_kind)
+    if state.get("format") == ABLATION_FORMAT:
+        enable_determinism()
+    model = build_model(state["settings"])
     model.load_state_dict(state["model"], strict=True)
     return model.to(device).eval()
 

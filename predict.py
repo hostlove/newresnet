@@ -17,9 +17,9 @@ def main():
     try:
         if not args.image.is_file():
             raise ValueError(f"original image not found: {args.image}")
-        samples = prediction_samples(args.image)
         device = select_device(args.device)
         model, settings = inference_model(args.checkpoint, device)
+        samples = prediction_samples(args.image, input_mode=settings.get("input_mode", "dual"))
         loader = make_loader(samples, settings, 1, 0, device)
         result = dict(zip(PREDICTION_COLUMNS, next(prediction_rows(model, loader, device))))
         print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
